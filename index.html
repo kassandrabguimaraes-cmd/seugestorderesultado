@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calendário Tributário 2026 para Advogados</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Variáveis globais de ambiente fornecidas pelo sistema
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        // Ativar logging de debug para o Firestore
+        setLogLevel('debug');
+
+        let db, auth, userId;
+        let isAuthReady = false;
+
+        window.firebaseInit = async function() {
+            if (!firebaseConfig) {
+                console.error("Firebase config is not available. Please provide it to use the app.");
+                document.getElementById('loading').textContent = 'Erro: Configuração do Firebase não encontrada.';
+                return;
+            }
+
+            try {
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+                
+                await new Promise((resolve, reject) => {
+                    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            userId = user.uid;
+                            isAuthReady = true;
+                            document.getElementById('user-id').textContent = `ID do Usuário: ${userId}`;
+                            console.log('Usuário autenticado:', userId);
+                            resolve();
+                        } else {
+                            try {
+                                if (initialAuthToken) {
+                                    await signInWithCustomToken(auth, initialAuthToken);
+                                } else {
+                                    await signInAnonymously(auth);
+                                }
+                            } catch (error) {
+                                console.error("Erro na autenticação:", error);
+                                document.getElementById('loading').textContent = 'Erro de autenticação.';
+                                reject(error);
+                            }
+                        }
+                        unsubscribe();
+                    });
+                });
+                console.log('Firebase e autenticação prontos.');
+                window.setupCalendar();
+                document.getElementById('loading').style.display = 'none';
+
+            } catch (error) {
+                console.error("Erro ao inicializar Firebase:", error);
+                document.getElementById('loading').textContent = 'Erro ao inicializar Firebase.';
+            }
+        };
+
+        const debouncedSaveNote = debounce(async (date, content) => {
+            if (!isAuthReady || !userId) {
+                console.warn('Autenticação não pronta ou userId indisponível. Não é possível salvar.');
+                return;
+            }
+            try {
+                const noteRef = doc(db, `/artifacts/${appId}/users/${userId}/calendar_notes`, date);
+                await setDoc(noteRef, { note: content }, { merge: true });
+                console.log(`Nota para ${date} salva com sucesso!`);
+            } catch (e) {
+                console.error("Erro ao salvar a anotação: ", e);
+            }
+        }, 500);
+
+        function debounce(func, delay) {
+            let timeout;
+            return function(...args) {
+                clearTimeout(timeout);
+                timeout = setTimeout(() => func.apply(this, args), delay);
+            };
+        }
+
+        window.openNoteModal = async function(day, month, year) {
+            const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+            const modal = document.getElementById('notes-modal');
+            const noteTextarea = document.getElementById('note-textarea');
+            const noteTitle = document.getElementById('note-title');
+            const taxInfo = document.getElementById('tax-info');
+            const taxHelpSection = document.getElementById('tax-help-section');
+            const taxHelpContent = document.getElementById('tax-help-content');
+            const taxHelpButton = document.getElementById('tax-help-button');
+            
+            taxHelpContent.innerHTML = '';
+            taxHelpSection.classList.add('hidden');
+            taxHelpButton.classList.remove('hidden');
+
+            noteTitle.textContent = `Anotações para ${day}/${month + 1}/${year}`;
+            noteTextarea.value = '';
+            noteTextarea.disabled = true;
+            taxInfo.innerHTML = '';
+            
+            // Exibir as informações de imposto/tributo
+            const event = window.TAX_DEADLINES[`${month + 1}-${day}`];
+            if (event) {
+                taxInfo.innerHTML = `<h3 class="font-bold mb-2">Impostos/Tributos:</h3><p class="text-gray-700">${event}</p>`;
+            }
+
+            modal.classList.remove('hidden');
+
+            if (isAuthReady && userId) {
+                const noteRef = doc(db, `/artifacts/${appId}/users/${userId}/calendar_notes`, dateStr);
+                const unsubscribe = onSnapshot(noteRef, (docSnap) => {
+                    if (docSnap.exists()) {
+                        noteTextarea.value = docSnap.data().note || '';
+                    } else {
+                        noteTextarea.value = '';
+                    }
+                    noteTextarea.disabled = false;
+                });
+
+                // Adicionar o listener para salvar a nota
+                noteTextarea.oninput = (e) => debouncedSaveNote(dateStr, e.target.value);
+                
+                // Limpar o listener quando o modal for fechado para evitar vazamentos de memória
+                window.closeNoteModal = () => {
+                    unsubscribe();
+                    modal.classList.add('hidden');
+                };
+
+            } else {
+                noteTextarea.placeholder = 'Aguardando autenticação para carregar anotações...';
+            }
+        };
+
+        window.closeNoteModal = function() {
+            document.getElementById('notes-modal').classList.add('hidden');
+        };
+
+        async function getTaxHelp() {
+            const userQuery = document.getElementById('note-textarea').value;
+            const helpContent = document.getElementById('tax-help-content');
+            const helpButton = document.getElementById('tax-help-button');
+            const helpSection = document.getElementById('tax-help-section');
+            
+            if (userQuery.trim() === '') {
+                helpContent.textContent = "Por favor, digite sua pergunta na caixa de anotações.";
+                return;
+            }
+
+            helpButton.textContent = 'Aguarde...';
+            helpButton.disabled = true;
+            helpSection.classList.remove('hidden');
+            helpContent.textContent = "A procurar a resposta para a sua questão...";
+            
+            const systemPrompt = "Você é um assistente virtual especialista em direito tributário e finanças para advogados no Brasil. Responda à pergunta do usuário com informações precisas e concisas, com base em dados da internet. A resposta deve ser útil e orientadora, mas sem substituir uma consulta profissional. Responda em Português.";
+            const apiKey = ""
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                tools: [{ "google_search": {} }],
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                },
+            };
+
+            try {
+                let response = await fetchWithExponentialBackoff(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                const candidate = result.candidates?.[0];
+
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    const text = candidate.content.parts[0].text;
+                    let sources = [];
+                    const groundingMetadata = candidate.groundingMetadata;
+                    if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                        sources = groundingMetadata.groundingAttributions
+                            .map(attribution => ({
+                                uri: attribution.web?.uri,
+                                title: attribution.web?.title,
+                            }))
+                            .filter(source => source.uri && source.title);
+                    }
+                    
+                    let responseHtml = text;
+                    if (sources.length > 0) {
+                        responseHtml += '<br><br><div class="text-xs text-gray-500 mt-2">Fontes:<ul>';
+                        sources.forEach(source => {
+                            responseHtml += `<li><a href="${source.uri}" target="_blank" class="text-blue-500 hover:underline">${source.title}</a></li>`;
+                        });
+                        responseHtml += '</ul></div>';
+                    }
+                    helpContent.innerHTML = responseHtml;
+                } else {
+                    helpContent.textContent = 'Não foi possível obter uma resposta. Tente novamente mais tarde.';
+                }
+            } catch (error) {
+                console.error("Erro na chamada à API do Gemini:", error);
+                helpContent.textContent = "Ocorreu um erro ao obter a resposta. Por favor, tente novamente.";
+            } finally {
+                helpButton.textContent = '✨ Obter Ajuda Tributária';
+                helpButton.disabled = false;
+            }
+        }
+
+        async function fetchWithExponentialBackoff(url, options, maxRetries = 5, retryCount = 0) {
+            try {
+                const response = await fetch(url, options);
+                if (response.status === 429 && retryCount < maxRetries) {
+                    const delay = Math.pow(2, retryCount) * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    return fetchWithExponentialBackoff(url, options, maxRetries, retryCount + 1);
+                }
+                return response;
+            } catch (error) {
+                if (retryCount < maxRetries) {
+                    const delay = Math.pow(2, retryCount) * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    return fetchWithExponentialBackoff(url, options, maxRetries, retryCount + 1);
+                }
+                throw error;
+            }
+        }
+
+        window.onload = function() {
+            window.firebaseInit();
+        };
+
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 p-4 sm:p-8">
+    <div id="loading" class="text-center text-lg font-semibold text-blue-600 mt-20">
+        Carregando... Por favor, aguarde.
+    </div>
+    
+    <div id="app-content" class="container mx-auto max-w-7xl hidden">
+        <header class="text-center my-8">
+            <div class="flex justify-center mb-4">
+                <img src="http://googleusercontent.com/file_content/1" alt="Logo Seu Gestor de Resultado" class="w-48 h-auto mb-4" />
+            </div>
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-emerald-600">Calendário Tributário 2026</h1>
+            <p class="mt-2 text-emerald-600 font-medium">Impostos e Tributos para Advogados</p>
+            <p id="user-id" class="mt-4 text-sm text-gray-500"></p>
+        </header>
+
+        <div id="calendar-container" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <!-- Calendário será gerado aqui pelo JavaScript -->
+        </div>
+    </div>
+
+    <!-- Modal para Anotações -->
+    <div id="notes-modal" class="hidden fixed inset-0 bg-gray-600 bg-opacity-75 overflow-y-auto h-full w-full flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl p-6 w-full max-w-2xl transform transition-transform duration-300">
+            <div class="flex justify-between items-center mb-4">
+                <h2 id="note-title" class="text-xl font-bold text-gray-800"></h2>
+                <button onclick="closeNoteModal()" class="text-gray-400 hover:text-gray-600">&times;</button>
+            </div>
+            <div id="tax-info" class="mb-4 p-4 bg-yellow-50 rounded-lg border border-yellow-200">
+                <!-- Informações de imposto serão injetadas aqui -->
+            </div>
+            <div>
+                <label for="note-textarea" class="block text-sm font-medium text-gray-700 mb-2">Suas Anotações:</label>
+                <textarea id="note-textarea" class="w-full p-3 h-40 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all duration-200" placeholder="Escreva suas anotações aqui..."></textarea>
+            </div>
+            <div class="flex justify-center mt-4">
+                <button id="tax-help-button" onclick="getTaxHelp()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-6 rounded-full shadow-lg transition-all duration-300 transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-opacity-50">✨ Obter Ajuda Tributária</button>
+            </div>
+            <div id="tax-help-section" class="hidden mt-6 p-4 bg-gray-100 rounded-lg">
+                <h3 class="font-bold text-gray-800 mb-2">Resposta da Assistente Tributária:</h3>
+                <div id="tax-help-content" class="prose text-sm text-gray-700 max-w-none"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const YEAR = 2026;
+        const MONTHS = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+
+        const BASE_TAX_DEADLINES = {
+            "5": "ISS - Impostos Tomados",
+            "18": "ICMS",
+            "20": "Simples Nacional, DARF",
+            "25": "PIS e COFINS",
+        };
+
+        const QUARTERLY_TAX_DEADLINES = {
+            "3-31": "IRPJ e CSLL Trimestral (1º Trimestre)",
+            "6-30": "IRPJ e CSLL Trimestral (2º Trimestre)",
+            "9-30": "IRPJ e CSLL Trimestral (3º Trimestre)",
+            "12-31": "IRPJ e CSLL Trimestral (4º Trimestre)",
+        };
+
+        window.TAX_DEADLINES = {};
+
+        function adjustDeadlinesForWeekends() {
+            // Ajustar impostos mensais
+            for (let month = 1; month <= 12; month++) {
+                for (const baseDay in BASE_TAX_DEADLINES) {
+                    const date = new Date(YEAR, month - 1, baseDay);
+                    let dayOfWeek = date.getDay();
+                    let adjustedDay = parseInt(baseDay);
+
+                    if (dayOfWeek === 0) { // Domingo
+                        adjustedDay -= 2; // Adiantar para sexta-feira
+                    } else if (dayOfWeek === 6) { // Sábado
+                        adjustedDay -= 1; // Adiantar para sexta-feira
+                    }
+                    
+                    const adjustedDate = new Date(YEAR, month - 1, adjustedDay);
+                    const adjustedKey = `${adjustedDate.getMonth() + 1}-${adjustedDate.getDate()}`;
+                    window.TAX_DEADLINES[adjustedKey] = BASE_TAX_DEADLINES[baseDay];
+                }
+            }
+            // Adicionar impostos trimestrais
+            for (const key in QUARTERLY_TAX_DEADLINES) {
+                window.TAX_DEADLINES[key] = QUARTERLY_TAX_DEADLINES[key];
+            }
+        }
+
+        window.setupCalendar = function() {
+            adjustDeadlinesForWeekends();
+            
+            const calendarContainer = document.getElementById('calendar-container');
+            document.getElementById('app-content').classList.remove('hidden');
+
+            for (let month = 0; month < 12; month++) {
+                const monthDiv = document.createElement('div');
+                monthDiv.className = 'bg-white rounded-2xl shadow-lg p-6';
+
+                const monthTitle = document.createElement('h2');
+                monthTitle.className = 'text-center text-2xl font-bold text-gray-800 mb-4';
+                monthTitle.textContent = MONTHS[month];
+                monthDiv.appendChild(monthTitle);
+
+                const daysGrid = document.createElement('div');
+                daysGrid.className = 'grid grid-cols-7 gap-1';
+
+                const daysOfWeek = ["D", "S", "T", "Q", "Q", "S", "S"];
+                daysOfWeek.forEach(day => {
+                    const dayName = document.createElement('div');
+                    dayName.className = 'text-center text-sm font-semibold text-gray-500';
+                    dayName.textContent = day;
+                    daysGrid.appendChild(dayName);
+                });
+
+                const firstDay = new Date(YEAR, month, 1).getDay();
+                for (let i = 0; i < firstDay; i++) {
+                    const emptyDay = document.createElement('div');
+                    daysGrid.appendChild(emptyDay);
+                }
+
+                const daysInMonth = new Date(YEAR, month + 1, 0).getDate();
+                for (let day = 1; day <= daysInMonth; day++) {
+                    const dayDiv = document.createElement('div');
+                    const dateKey = `${month + 1}-${day}`;
+                    const isTaxDay = window.TAX_DEADLINES[dateKey];
+                    
+                    let bgColorClass = isTaxDay ? 'bg-emerald-600' : 'bg-white border border-gray-200';
+                    let hoverColorClass = isTaxDay ? 'hover:bg-emerald-700' : 'hover:bg-gray-200';
+                    let textColorClass = isTaxDay ? 'text-white' : 'text-gray-800';
+
+                    dayDiv.className = `w-10 h-10 sm:w-12 sm:h-12 flex items-center justify-center rounded-full m-1 cursor-pointer transition-all duration-200 ${bgColorClass} ${hoverColorClass} ${textColorClass}`;
+                    dayDiv.textContent = day;
+                    dayDiv.onclick = () => window.openNoteModal(day, month, YEAR);
+                    daysGrid.appendChild(dayDiv);
+                }
+
+                monthDiv.appendChild(daysGrid);
+                calendarContainer.appendChild(monthDiv);
+            }
+        };
+    </script>
+</body>
+</html>
